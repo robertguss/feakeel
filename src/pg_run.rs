@@ -21,14 +21,27 @@ enum RequestedSsl {
     VerifyFull,
 }
 
-fn scrub_dsn_error(msg: String) -> String {
+fn scrub_dsn_error(mut msg: String) -> String {
     if let Some(scheme_end) = msg.find("://") {
         let rest = &msg[scheme_end + 3..];
-        if let Some(at_pos) = rest.find('@')
-            && rest[..at_pos].contains(':')
+        let auth_end = rest.find(['/', '?', ' ']).unwrap_or(rest.len());
+        let auth = &rest[..auth_end];
+        if let Some(at_pos) = auth.rfind('@')
+            && auth[..at_pos].contains(':')
         {
-            return format!("{}://***@{}", &msg[..scheme_end], &rest[at_pos + 1..]);
+            msg = format!("{}://***@{}", &msg[..scheme_end], &rest[at_pos + 1..]);
         }
+    }
+    let lower = msg.to_lowercase();
+    if let Some(pw_pos) = lower.find("password=") {
+        let val_start = pw_pos + "password=".len();
+        let tail = &msg[val_start..];
+        let val_len = if let Some(after_q) = tail.strip_prefix('\'') {
+            after_q.find('\'').map(|i| i + 2).unwrap_or(tail.len())
+        } else {
+            tail.find(char::is_whitespace).unwrap_or(tail.len())
+        };
+        msg = format!("{}***{}", &msg[..val_start], &msg[val_start + val_len..]);
     }
     msg
 }

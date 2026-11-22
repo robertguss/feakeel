@@ -225,6 +225,76 @@ expr = "l.had_dfw"
 }
 
 #[test]
+fn linter_blocks_subquery_projection_nested_join_strict_prior_and_inner_agg_bypasses() {
+    let dir = tempdir().unwrap();
+    let spec_path = dir.path().join("sneaky.toml");
+    fs::write(
+        &spec_path,
+        r#"
+[spec]
+name = "sneaky_bypasses"
+
+[spine]
+table = "populi.enrollments"
+entity_key = ["student_id", "term_id"]
+as_of_expr = "s.term_start_date + INTERVAL '14 days'"
+term_start_col = "s.term_start_date"
+
+[[feature_views]]
+name = "sneaky_views"
+table = "populi.enrollments"
+join_on = "p.student_id = s.student_id"
+time_col = "term_end_date"
+cutoff_mode = "strict_prior_term"
+where = [
+  "p.submitted_at <= (SELECT NOW())",
+  "p.submitted_at <= ('now')::timestamptz"
+]
+aggregations = [
+  { name = "lead_in_subq", expr = "(SELECT LEAD(x) OVER (ORDER BY y) FROM other_table LIMIT 1)" },
+  { name = "nested_join_lbl", expr = "(SELECT l.had_dfw FROM (populi.enrollments AS l) WHERE l.student_id = s.student_id LIMIT 1)" },
+  { name = "strict_prior_subq_lbl", expr = "MAX((SELECT e2.finalized::int FROM populi.enrollments e2 WHERE e2.student_id = s.student_id LIMIT 1))" }
+]
+
+[label]
+name = "had_dfw"
+table = "populi.enrollments"
+join_on = "l.student_id = s.student_id"
+expr = "CASE WHEN (SELECT COUNT(*) FROM populi.other o WHERE o.id = l.id) > 0 THEN 1 ELSE 0 END"
+"#,
+    )
+    .unwrap();
+
+    let out = Command::cargo_bin("feakeel")
+        .unwrap()
+        .args(["validate", spec_path.to_str().unwrap(), "--format", "agent"])
+        .assert()
+        .code(1)
+        .get_output()
+        .stdout
+        .clone();
+
+    let parsed: serde_json::Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(parsed["passed"], false);
+    let findings = parsed["findings"].as_array().unwrap();
+    // Expect: NOW() in subquery, ('now')::timestamptz, LEAD() in subquery,
+    // NestedJoin label leak, strict_prior subquery label leak, AND E_LABEL_NONDETERMINISTIC!
+    let scopes: Vec<&str> = findings
+        .iter()
+        .map(|f| f["scope"].as_str().unwrap())
+        .collect();
+    let codes: Vec<&str> = findings
+        .iter()
+        .map(|f| f["code"].as_str().unwrap())
+        .collect();
+    assert!(codes.contains(&"E_LABEL_NONDETERMINISTIC"), "findings: {findings:?}");
+    assert!(scopes.contains(&"feature_views.sneaky_views.lead_in_subq"), "findings: {findings:?}");
+    assert!(scopes.contains(&"feature_views.sneaky_views.nested_join_lbl"), "findings: {findings:?}");
+    assert!(scopes.contains(&"feature_views.sneaky_views.strict_prior_subq_lbl"), "findings: {findings:?}");
+    assert!(findings.len() >= 6, "expected >=6 findings, got: {findings:?}");
+}
+
+#[test]
 fn help_hides_database_url_env_value() {
     let out = Command::cargo_bin("feakeel")
         .unwrap()

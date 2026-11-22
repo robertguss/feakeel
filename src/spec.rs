@@ -6,8 +6,8 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use sqlparser::ast::{
-    Expr, FunctionArg, FunctionArgExpr, FunctionArguments, InTarget, Query, Select, SetExpr,
-    TableFactor,
+    Expr, FunctionArg, FunctionArgExpr, FunctionArguments, InTarget, JoinConstraint, JoinOperator,
+    OrderByKind, Query, Select, SelectItem, SetExpr, TableFactor,
 };
 use sqlparser::dialect::PostgreSqlDialect;
 use sqlparser::parser::Parser;
@@ -152,6 +152,11 @@ pub struct LabelSpec {
     #[serde(default, rename = "where")]
     pub where_clauses: Vec<String>,
     pub order_by: Option<String>,
+    /// Optional explicit allowlist of immutable join-key columns on `label.table`
+    /// (e.g. `["id", "academic_term_id"]`) that feature subqueries may reference ONLY
+    /// for entity/term routing. Any other column (or wildcard) on `label.table` is rejected.
+    #[serde(default)]
+    pub immutable_key_cols: Vec<String>,
     pub expr: String,
 }
 
@@ -283,9 +288,23 @@ struct ExprAudit {
     has_window_or_lead: bool,
     has_aggregate: bool,
     referenced_tables: HashSet<String>,
+    label_table_violation: bool,
 }
 
-fn audit_expr_ast(expr: &Expr, out: &mut ExprAudit) {
+#[derive(Clone, Copy)]
+struct LabelGuard<'a> {
+    table_norm: &'a str,
+    immutable_keys: &'a HashSet<String>,
+}
+
+fn unwrap_nested(mut expr: &Expr) -> &Expr {
+    while let Expr::Nested(inner) = expr {
+        expr = inner.as_ref();
+    }
+    expr
+}
+
+fn audit_expr_ast(expr: &Expr, guard: Option<LabelGuard<'_>>, out: &mut ExprAudit) {
     match expr {
         Expr::Function(func) => {
             let fname = func
@@ -312,12 +331,12 @@ fn audit_expr_ast(expr: &Expr, out: &mut ExprAudit) {
                         ..
                     } = arg
                     {
-                        audit_expr_ast(e, out);
+                        audit_expr_ast(e, guard, out);
                     }
                 }
             }
             if let Some(filter) = &func.filter {
-                audit_expr_ast(filter, out);
+                audit_expr_ast(filter, guard, out);
             }
         }
         Expr::Identifier(ident) => {
@@ -327,14 +346,14 @@ fn audit_expr_ast(expr: &Expr, out: &mut ExprAudit) {
             }
         }
         Expr::Cast { expr: inner, .. } => {
-            // Detect `'now'::timestamptz` or `'today'::date`
-            if let Expr::Value(v) = inner.as_ref() {
+            // Detect `'now'::timestamptz` or `('now')::timestamptz` or `'today'::date`
+            if let Expr::Value(v) = unwrap_nested(inner.as_ref()) {
                 let s = v.to_string().trim_matches('\'').to_lowercase();
                 if matches!(s.as_str(), "now" | "today" | "tomorrow" | "yesterday") {
                     out.has_wall_clock = true;
                 }
             }
-            audit_expr_ast(inner, out);
+            audit_expr_ast(inner, guard, out);
         }
         Expr::TypedString(ts) => {
             let s = ts.value.to_string().trim_matches('\'').to_lowercase();
@@ -346,32 +365,32 @@ fn audit_expr_ast(expr: &Expr, out: &mut ExprAudit) {
             timestamp,
             time_zone,
         } => {
-            audit_expr_ast(timestamp, out);
-            audit_expr_ast(time_zone, out);
+            audit_expr_ast(timestamp, guard, out);
+            audit_expr_ast(time_zone, guard, out);
         }
-        Expr::Extract { expr: inner, .. } => audit_expr_ast(inner, out),
+        Expr::Extract { expr: inner, .. } => audit_expr_ast(inner, guard, out),
         Expr::Substring {
             expr: inner,
             substring_from,
             substring_for,
             ..
         } => {
-            audit_expr_ast(inner, out);
+            audit_expr_ast(inner, guard, out);
             if let Some(f) = substring_from {
-                audit_expr_ast(f, out);
+                audit_expr_ast(f, guard, out);
             }
             if let Some(l) = substring_for {
-                audit_expr_ast(l, out);
+                audit_expr_ast(l, guard, out);
             }
         }
         Expr::BinaryOp { left, right, .. } => {
-            audit_expr_ast(left, out);
-            audit_expr_ast(right, out);
+            audit_expr_ast(left, guard, out);
+            audit_expr_ast(right, guard, out);
         }
         Expr::UnaryOp { expr: inner, .. }
         | Expr::Nested(inner)
         | Expr::IsNull(inner)
-        | Expr::IsNotNull(inner) => audit_expr_ast(inner, out),
+        | Expr::IsNotNull(inner) => audit_expr_ast(inner, guard, out),
         Expr::Case {
             operand,
             conditions,
@@ -379,14 +398,14 @@ fn audit_expr_ast(expr: &Expr, out: &mut ExprAudit) {
             ..
         } => {
             if let Some(op) = operand {
-                audit_expr_ast(op, out);
+                audit_expr_ast(op, guard, out);
             }
             for cw in conditions {
-                audit_expr_ast(&cw.condition, out);
-                audit_expr_ast(&cw.result, out);
+                audit_expr_ast(&cw.condition, guard, out);
+                audit_expr_ast(&cw.result, guard, out);
             }
             if let Some(el) = else_result {
-                audit_expr_ast(el, out);
+                audit_expr_ast(el, guard, out);
             }
         }
         Expr::In {
@@ -394,18 +413,21 @@ fn audit_expr_ast(expr: &Expr, out: &mut ExprAudit) {
             target,
             ..
         } => {
-            audit_expr_ast(inner, out);
+            audit_expr_ast(inner, guard, out);
             match target {
                 InTarget::List(list) => {
                     for e in list {
-                        audit_expr_ast(e, out);
+                        audit_expr_ast(e, guard, out);
                     }
                 }
-                InTarget::Subquery(q) => audit_query_ast(q, out),
-                InTarget::Unnest(e) => audit_expr_ast(e, out),
+                InTarget::Subquery(q) => audit_subquery_isolated(q, guard, out),
+                InTarget::Unnest(e) => audit_expr_ast(e, guard, out),
                 InTarget::Table { name, .. } => {
-                    out.referenced_tables
-                        .insert(normalize_table_name(&name.to_string()));
+                    let norm = normalize_table_name(&name.to_string());
+                    if guard.is_some_and(|g| g.table_norm == norm) {
+                        out.label_table_violation = true;
+                    }
+                    out.referenced_tables.insert(norm);
                 }
             }
         }
@@ -415,9 +437,9 @@ fn audit_expr_ast(expr: &Expr, out: &mut ExprAudit) {
             high,
             ..
         } => {
-            audit_expr_ast(inner, out);
-            audit_expr_ast(low, out);
-            audit_expr_ast(high, out);
+            audit_expr_ast(inner, guard, out);
+            audit_expr_ast(low, guard, out);
+            audit_expr_ast(high, guard, out);
         }
         Expr::Like {
             expr: inner,
@@ -429,54 +451,310 @@ fn audit_expr_ast(expr: &Expr, out: &mut ExprAudit) {
             pattern,
             ..
         } => {
-            audit_expr_ast(inner, out);
-            audit_expr_ast(pattern, out);
+            audit_expr_ast(inner, guard, out);
+            audit_expr_ast(pattern, guard, out);
         }
-        Expr::Subquery(q) | Expr::Exists { subquery: q, .. } => audit_query_ast(q, out),
+        Expr::Subquery(q) | Expr::Exists { subquery: q, .. } => {
+            audit_subquery_isolated(q, guard, out);
+        }
         _ => {}
     }
 }
 
-fn audit_query_ast(q: &Query, out: &mut ExprAudit) {
+/// Audit a subquery in isolation so inner aggregates (e.g. `SELECT COUNT(*) ...`)
+/// NEVER leak `has_aggregate = true` into the outer expression (preventing `LIMIT 1` omission).
+fn audit_subquery_isolated(q: &Query, guard: Option<LabelGuard<'_>>, out: &mut ExprAudit) {
+    let mut sub = ExprAudit::default();
+    audit_query_ast(q, guard, &mut sub);
+    out.has_wall_clock |= sub.has_wall_clock;
+    out.has_window_or_lead |= sub.has_window_or_lead;
+    out.label_table_violation |= sub.label_table_violation;
+    out.referenced_tables.extend(sub.referenced_tables);
+}
+
+fn audit_query_ast(q: &Query, guard: Option<LabelGuard<'_>>, out: &mut ExprAudit) {
     if let Some(w) = &q.with {
         for cte in &w.cte_tables {
-            audit_query_ast(&cte.query, out);
+            audit_query_ast(&cte.query, guard, out);
         }
     }
-    audit_set_expr_ast(q.body.as_ref(), out);
+    audit_set_expr_ast(q.body.as_ref(), guard, out);
+    if let Some(ob) = &q.order_by
+        && let OrderByKind::Expressions(exprs) = &ob.kind
+    {
+        for oe in exprs {
+            audit_expr_ast(&oe.expr, guard, out);
+        }
+    }
 }
 
-fn audit_set_expr_ast(body: &SetExpr, out: &mut ExprAudit) {
+fn audit_set_expr_ast(body: &SetExpr, guard: Option<LabelGuard<'_>>, out: &mut ExprAudit) {
     match body {
-        SetExpr::Select(sel) => audit_select_ast(sel, out),
+        SetExpr::Select(sel) => audit_select_ast(sel, guard, out),
         SetExpr::SetOperation { left, right, .. } => {
-            audit_set_expr_ast(left, out);
-            audit_set_expr_ast(right, out);
+            audit_set_expr_ast(left, guard, out);
+            audit_set_expr_ast(right, guard, out);
         }
-        SetExpr::Query(q) => audit_query_ast(q, out),
+        SetExpr::Query(q) => audit_query_ast(q, guard, out),
         _ => {}
     }
 }
 
-fn audit_select_ast(sel: &Select, out: &mut ExprAudit) {
-    for twj in &sel.from {
-        audit_factor_ast(&twj.relation, out);
-        for j in &twj.joins {
-            audit_factor_ast(&j.relation, out);
-        }
-    }
-    if let Some(w) = &sel.selection {
-        audit_expr_ast(w, out);
+fn join_constraint_expr(op: &JoinOperator) -> Option<&Expr> {
+    let c = match op {
+        JoinOperator::Join(c)
+        | JoinOperator::Inner(c)
+        | JoinOperator::Left(c)
+        | JoinOperator::LeftOuter(c)
+        | JoinOperator::Right(c)
+        | JoinOperator::RightOuter(c)
+        | JoinOperator::FullOuter(c)
+        | JoinOperator::LeftSemi(c)
+        | JoinOperator::RightSemi(c)
+        | JoinOperator::LeftAnti(c)
+        | JoinOperator::RightAnti(c)
+        | JoinOperator::Semi(c)
+        | JoinOperator::Anti(c)
+        | JoinOperator::StraightJoin(c) => Some(c),
+        _ => None,
+    };
+    match c {
+        Some(JoinConstraint::On(e)) => Some(e),
+        _ => None,
     }
 }
 
-fn audit_factor_ast(factor: &TableFactor, out: &mut ExprAudit) {
+fn collect_factor_label_aliases(
+    factor: &TableFactor,
+    guard: Option<LabelGuard<'_>>,
+    label_aliases: &mut HashSet<String>,
+    out: &mut ExprAudit,
+) {
     match factor {
-        TableFactor::Table { name, .. } => {
-            out.referenced_tables.insert(normalize_table_name(&name.to_string()));
+        TableFactor::Table { name, alias, .. } => {
+            let norm = normalize_table_name(&name.to_string());
+            if let Some(g) = guard
+                && g.table_norm == norm
+            {
+                let al = alias
+                    .as_ref()
+                    .map(|a| a.name.value.to_lowercase())
+                    .unwrap_or_else(|| {
+                        norm.rsplit('.').next().unwrap_or(&norm).to_string()
+                    });
+                label_aliases.insert(al);
+                if g.immutable_keys.is_empty() {
+                    out.label_table_violation = true;
+                }
+            }
+            out.referenced_tables.insert(norm);
         }
-        TableFactor::Derived { subquery, .. } => audit_query_ast(subquery, out),
+        TableFactor::Derived { subquery, .. } => {
+            audit_subquery_isolated(subquery, guard, out);
+        }
+        TableFactor::NestedJoin {
+            table_with_joins, ..
+        } => {
+            collect_factor_label_aliases(&table_with_joins.relation, guard, label_aliases, out);
+            for j in &table_with_joins.joins {
+                collect_factor_label_aliases(&j.relation, guard, label_aliases, out);
+                if let Some(on_e) = join_constraint_expr(&j.join_operator) {
+                    audit_expr_ast(on_e, guard, out);
+                }
+            }
+        }
         _ => {}
+    }
+}
+
+/// Verify that every column reference against `label_aliases` (or unqualified when a label
+/// alias is in scope) belongs strictly to `immutable_keys`. Any other column flags a violation.
+fn check_expr_label_cols(
+    expr: &Expr,
+    label_aliases: &HashSet<String>,
+    immutable_keys: &HashSet<String>,
+    out: &mut ExprAudit,
+) {
+    match expr {
+        Expr::CompoundIdentifier(parts) if parts.len() >= 2 => {
+            let qualifier = parts[parts.len() - 2].value.to_lowercase();
+            let col = parts[parts.len() - 1].value.to_lowercase();
+            if label_aliases.contains(&qualifier) && !immutable_keys.contains(&col) {
+                out.label_table_violation = true;
+            }
+        }
+        Expr::Identifier(ident) => {
+            let col = ident.value.to_lowercase();
+            if !immutable_keys.contains(&col) {
+                out.label_table_violation = true;
+            }
+        }
+        Expr::Function(func) => {
+            if let FunctionArguments::List(list) = &func.args {
+                for arg in &list.args {
+                    if let FunctionArg::Unnamed(FunctionArgExpr::Expr(e))
+                    | FunctionArg::Named {
+                        arg: FunctionArgExpr::Expr(e),
+                        ..
+                    } = arg
+                    {
+                        check_expr_label_cols(e, label_aliases, immutable_keys, out);
+                    }
+                }
+            }
+            if let Some(f) = &func.filter {
+                check_expr_label_cols(f, label_aliases, immutable_keys, out);
+            }
+        }
+        Expr::BinaryOp { left, right, .. } => {
+            check_expr_label_cols(left, label_aliases, immutable_keys, out);
+            check_expr_label_cols(right, label_aliases, immutable_keys, out);
+        }
+        Expr::UnaryOp { expr: inner, .. }
+        | Expr::Nested(inner)
+        | Expr::Cast { expr: inner, .. }
+        | Expr::IsNull(inner)
+        | Expr::IsNotNull(inner)
+        | Expr::Extract { expr: inner, .. } => {
+            check_expr_label_cols(inner, label_aliases, immutable_keys, out);
+        }
+        Expr::AtTimeZone {
+            timestamp,
+            time_zone,
+        } => {
+            check_expr_label_cols(timestamp, label_aliases, immutable_keys, out);
+            check_expr_label_cols(time_zone, label_aliases, immutable_keys, out);
+        }
+        Expr::Substring {
+            expr: inner,
+            substring_from,
+            substring_for,
+            ..
+        } => {
+            check_expr_label_cols(inner, label_aliases, immutable_keys, out);
+            if let Some(f) = substring_from {
+                check_expr_label_cols(f, label_aliases, immutable_keys, out);
+            }
+            if let Some(l) = substring_for {
+                check_expr_label_cols(l, label_aliases, immutable_keys, out);
+            }
+        }
+        Expr::Case {
+            operand,
+            conditions,
+            else_result,
+            ..
+        } => {
+            if let Some(op) = operand {
+                check_expr_label_cols(op, label_aliases, immutable_keys, out);
+            }
+            for cw in conditions {
+                check_expr_label_cols(&cw.condition, label_aliases, immutable_keys, out);
+                check_expr_label_cols(&cw.result, label_aliases, immutable_keys, out);
+            }
+            if let Some(el) = else_result {
+                check_expr_label_cols(el, label_aliases, immutable_keys, out);
+            }
+        }
+        Expr::In {
+            expr: inner,
+            target,
+            ..
+        } => {
+            check_expr_label_cols(inner, label_aliases, immutable_keys, out);
+            if let InTarget::List(list) = target {
+                for e in list {
+                    check_expr_label_cols(e, label_aliases, immutable_keys, out);
+                }
+            }
+        }
+        Expr::Between {
+            expr: inner,
+            low,
+            high,
+            ..
+        } => {
+            check_expr_label_cols(inner, label_aliases, immutable_keys, out);
+            check_expr_label_cols(low, label_aliases, immutable_keys, out);
+            check_expr_label_cols(high, label_aliases, immutable_keys, out);
+        }
+        Expr::Like {
+            expr: inner,
+            pattern,
+            ..
+        }
+        | Expr::ILike {
+            expr: inner,
+            pattern,
+            ..
+        } => {
+            check_expr_label_cols(inner, label_aliases, immutable_keys, out);
+            check_expr_label_cols(pattern, label_aliases, immutable_keys, out);
+        }
+        _ => {}
+    }
+}
+
+fn audit_select_ast(sel: &Select, guard: Option<LabelGuard<'_>>, out: &mut ExprAudit) {
+    let mut label_aliases: HashSet<String> = HashSet::new();
+    let mut on_exprs: Vec<&Expr> = Vec::new();
+
+    for twj in &sel.from {
+        collect_factor_label_aliases(&twj.relation, guard, &mut label_aliases, out);
+        for j in &twj.joins {
+            collect_factor_label_aliases(&j.relation, guard, &mut label_aliases, out);
+            if let Some(on_e) = join_constraint_expr(&j.join_operator) {
+                audit_expr_ast(on_e, guard, out);
+                on_exprs.push(on_e);
+            }
+        }
+    }
+
+    for item in &sel.projection {
+        match item {
+            SelectItem::UnnamedExpr(e)
+            | SelectItem::ExprWithAlias { expr: e, .. }
+            | SelectItem::ExprWithAliases { expr: e, .. } => {
+                audit_expr_ast(e, guard, out);
+            }
+            SelectItem::Wildcard(_) | SelectItem::QualifiedWildcard(_, _) => {
+                if !label_aliases.is_empty() {
+                    out.label_table_violation = true;
+                }
+            }
+        }
+    }
+
+    if let Some(w) = &sel.selection {
+        audit_expr_ast(w, guard, out);
+    }
+    if let Some(h) = &sel.having {
+        audit_expr_ast(h, guard, out);
+    }
+
+    // If this SELECT reads label.table and immutable_keys is non-empty, enforce that
+    // ONLY allowed immutable_key_cols are referenced on label.table aliases!
+    if !label_aliases.is_empty()
+        && let Some(g) = guard
+        && !g.immutable_keys.is_empty()
+    {
+        for item in &sel.projection {
+            if let SelectItem::UnnamedExpr(e)
+            | SelectItem::ExprWithAlias { expr: e, .. }
+            | SelectItem::ExprWithAliases { expr: e, .. } = item
+            {
+                check_expr_label_cols(e, &label_aliases, g.immutable_keys, out);
+            }
+        }
+        for on_e in on_exprs {
+            check_expr_label_cols(on_e, &label_aliases, g.immutable_keys, out);
+        }
+        if let Some(w) = &sel.selection {
+            check_expr_label_cols(w, &label_aliases, g.immutable_keys, out);
+        }
+        if let Some(h) = &sel.having {
+            check_expr_label_cols(h, &label_aliases, g.immutable_keys, out);
+        }
     }
 }
 
@@ -485,7 +763,7 @@ fn check_expr_and_audit(
     scope: &str,
     allow_wall_clock: bool,
     forbid_window: bool,
-    label_table_norm: Option<&str>,
+    label_guard: Option<LabelGuard<'_>>,
     findings: &mut Vec<LintFinding>,
 ) -> Option<ExprAudit> {
     match parse_single_expr(sql) {
@@ -501,7 +779,7 @@ fn check_expr_and_audit(
         }
         Ok(expr) => {
             let mut info = ExprAudit::default();
-            audit_expr_ast(&expr, &mut info);
+            audit_expr_ast(&expr, label_guard, &mut info);
             if info.has_wall_clock && !allow_wall_clock {
                 findings.push(LintFinding {
                     code: "E_LEAK_SUSPICIOUS_SQL".to_string(),
@@ -520,15 +798,15 @@ fn check_expr_and_audit(
                     fix_hint: "Use bounded point-in-time LATERAL aggregates anchored to `s.__as_of`.".to_string(),
                 });
             }
-            if let Some(lt) = label_table_norm
-                && info.referenced_tables.contains(lt)
+            if let Some(g) = label_guard
+                && info.label_table_violation
             {
                 findings.push(LintFinding {
                     code: "E_LEAK_LABEL_IN_FEATURE".to_string(),
                     severity: FindingSeverity::Error,
                     scope: scope.to_string(),
-                    message: format!("expression `{sql}` contains a subquery reading label table `{lt}`"),
-                    fix_hint: "Remove direct label-table subqueries from feature expressions.".to_string(),
+                    message: format!("expression `{sql}` reads outcome/non-key columns from label table `{}`", g.table_norm),
+                    fix_hint: "Remove label-table subqueries from feature expressions, or restrict lookups strictly to `[label].immutable_key_cols`.".to_string(),
                 });
             }
             Some(info)
@@ -539,6 +817,26 @@ fn check_expr_and_audit(
 pub fn validate_spec(spec: &FeatureSpec) -> ValidationReport {
     let mut findings = Vec::new();
     let label_table_norm = spec.label.as_ref().map(|l| normalize_table_name(&l.table));
+    let label_immutable_keys: HashSet<String> = spec
+        .label
+        .as_ref()
+        .map(|l| {
+            l.immutable_key_cols
+                .iter()
+                .map(|c| c.trim().to_lowercase())
+                .collect()
+        })
+        .unwrap_or_default();
+    let label_guard = label_table_norm.as_deref().map(|table_norm| LabelGuard {
+        table_norm,
+        immutable_keys: &label_immutable_keys,
+    });
+    // Strict guard with zero immutable_key_cols for spine/bridge expressions
+    let empty_keys: HashSet<String> = HashSet::new();
+    let strict_label_guard = label_table_norm.as_deref().map(|table_norm| LabelGuard {
+        table_norm,
+        immutable_keys: &empty_keys,
+    });
 
     if !is_safe_table_name(&spec.spine.table) {
         findings.push(LintFinding {
@@ -594,7 +892,7 @@ pub fn validate_spec(spec: &FeatureSpec) -> ValidationReport {
         "spine.as_of_expr",
         true,
         true,
-        label_table_norm.as_deref(),
+        strict_label_guard,
         &mut findings,
     ) && info.has_wall_clock
     {
@@ -618,7 +916,7 @@ pub fn validate_spec(spec: &FeatureSpec) -> ValidationReport {
             "spine.select_cols",
             false,
             true,
-            label_table_norm.as_deref(),
+            strict_label_guard,
             &mut findings,
         );
     }
@@ -628,7 +926,7 @@ pub fn validate_spec(spec: &FeatureSpec) -> ValidationReport {
             "spine.where",
             false,
             true,
-            label_table_norm.as_deref(),
+            strict_label_guard,
             &mut findings,
         );
     }
@@ -696,7 +994,7 @@ pub fn validate_spec(spec: &FeatureSpec) -> ValidationReport {
             &format!("{scope}.join_left"),
             false,
             true,
-            label_table_norm.as_deref(),
+            strict_label_guard,
             &mut findings,
         );
         for wc in &b.where_clauses {
@@ -705,7 +1003,7 @@ pub fn validate_spec(spec: &FeatureSpec) -> ValidationReport {
                 &format!("{scope}.where"),
                 false,
                 true,
-                label_table_norm.as_deref(),
+                strict_label_guard,
                 &mut findings,
             );
         }
@@ -721,7 +1019,7 @@ pub fn validate_spec(spec: &FeatureSpec) -> ValidationReport {
                 Ok(exprs) => {
                     for e in exprs {
                         let mut info = ExprAudit::default();
-                        audit_expr_ast(&e, &mut info);
+                        audit_expr_ast(&e, strict_label_guard, &mut info);
                         if info.has_wall_clock {
                             findings.push(LintFinding {
                                 code: "E_LEAK_SUSPICIOUS_SQL".to_string(),
@@ -729,6 +1027,15 @@ pub fn validate_spec(spec: &FeatureSpec) -> ValidationReport {
                                 scope: format!("{scope}.order_by"),
                                 message: "bridge order_by uses non-deterministic wall-clock function".to_string(),
                                 fix_hint: "Order deterministically by table timestamp/ID columns.".to_string(),
+                            });
+                        }
+                        if info.label_table_violation {
+                            findings.push(LintFinding {
+                                code: "E_LEAK_LABEL_IN_FEATURE".to_string(),
+                                severity: FindingSeverity::Error,
+                                scope: format!("{scope}.order_by"),
+                                message: "bridge order_by reads from label table".to_string(),
+                                fix_hint: "Remove label-table references from bridge order_by.".to_string(),
                             });
                         }
                     }
@@ -826,23 +1133,24 @@ pub fn validate_spec(spec: &FeatureSpec) -> ValidationReport {
         }
 
         let fv_table_norm = normalize_table_name(&fv.table);
-        let check_label_ref = if label_table_norm.as_deref() == Some(fv_table_norm.as_str()) {
-            if fv.cutoff_mode != "strict_prior_term" {
-                findings.push(LintFinding {
-                    code: "E_LEAK_LABEL_IN_FEATURE".to_string(),
-                    severity: FindingSeverity::Error,
-                    scope: scope.clone(),
-                    message: format!(
-                        "feature view `{}` reads the same table as [label] (`{}`) without `cutoff_mode = \"strict_prior_term\"`",
-                        fv.name, fv.table
-                    ),
-                    fix_hint: "Set `cutoff_mode = \"strict_prior_term\"` so same-period outcomes can never leak into features.".to_string(),
-                });
-            }
-            None
-        } else {
-            label_table_norm.as_deref()
-        };
+        if label_table_norm.as_deref() == Some(fv_table_norm.as_str())
+            && fv.cutoff_mode != "strict_prior_term"
+        {
+            findings.push(LintFinding {
+                code: "E_LEAK_LABEL_IN_FEATURE".to_string(),
+                severity: FindingSeverity::Error,
+                scope: scope.clone(),
+                message: format!(
+                    "feature view `{}` reads the same table as [label] (`{}`) without `cutoff_mode = \"strict_prior_term\"`",
+                    fv.name, fv.table
+                ),
+                fix_hint: "Set `cutoff_mode = \"strict_prior_term\"` so same-period outcomes can never leak into features.".to_string(),
+            });
+        }
+        // Always enforce label_guard on subqueries inside ALL feature views (even strict_prior_term)
+        // because p.<col> is a CompoundIdentifier (not a TableFactor), while any subquery on
+        // label.table would bypass the outer strict_prior_term cutoff!
+        let check_label_ref = label_guard;
 
         check_expr_and_audit(
             &fv.join_on,
@@ -914,6 +1222,17 @@ pub fn validate_spec(spec: &FeatureSpec) -> ValidationReport {
                 fix_hint: "Use plain SQL identifiers for label name and table.".to_string(),
             });
         }
+        for col in &lbl.immutable_key_cols {
+            if !is_safe_ident(col) {
+                findings.push(LintFinding {
+                    code: "E_INVALID_IDENTIFIER".to_string(),
+                    severity: FindingSeverity::Error,
+                    scope: "label.immutable_key_cols".to_string(),
+                    message: format!("invalid immutable_key_cols identifier `{col}`"),
+                    fix_hint: "Use plain SQL column names (e.g. `id`, `academic_term_id`).".to_string(),
+                });
+            }
+        }
         check_expr_and_audit(&lbl.join_on, "label.join_on", false, true, None, &mut findings);
         for wc in &lbl.where_clauses {
             check_expr_and_audit(wc, "label.where", false, true, None, &mut findings);
@@ -977,6 +1296,6 @@ pub fn expr_is_aggregate(sql: &str) -> bool {
         return false;
     };
     let mut info = ExprAudit::default();
-    audit_expr_ast(&expr, &mut info);
+    audit_expr_ast(&expr, None, &mut info);
     info.has_aggregate
 }

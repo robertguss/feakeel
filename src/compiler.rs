@@ -46,7 +46,7 @@ pub fn compile_postgres_sql(spec: &FeatureSpec, mode: CompileMode) -> CompiledSq
     // 1. Spine CTE
     sql.push_str("WITH spine AS (\n");
     sql.push_str(&format!(
-        "    SELECT\n        {sa}.*,\n        ({}) AS __as_of\n",
+        "    SELECT\n        {sa}.*,\n        (\n{}\n        ) AS __as_of\n",
         spec.spine.as_of_expr.trim()
     ));
     sql.push_str(&format!("    FROM {} AS {sa}\n", spec.spine.table.trim()));
@@ -60,7 +60,7 @@ pub fn compile_postgres_sql(spec: &FeatureSpec, mode: CompileMode) -> CompiledSq
         sql.push_str(
             &spine_wheres
                 .iter()
-                .map(|w| format!("({w})"))
+                .map(|w| format!("(\n        {w}\n    )"))
                 .collect::<Vec<_>>()
                 .join("\n      AND "),
         );
@@ -84,7 +84,7 @@ pub fn compile_postgres_sql(spec: &FeatureSpec, mode: CompileMode) -> CompiledSq
             sql.push_str(
                 &b.where_clauses
                     .iter()
-                    .map(|w| format!("({w})"))
+                    .map(|w| format!("(\n        {w}\n    )"))
                     .collect::<Vec<_>>()
                     .join("\n      AND "),
             );
@@ -163,10 +163,10 @@ pub fn compile_postgres_sql(spec: &FeatureSpec, mode: CompileMode) -> CompiledSq
         sql.push_str("LEFT JOIN LATERAL (\n    SELECT\n");
         sql.push_str(&agg_list);
         sql.push_str(&format!("\n    FROM {} AS p\n", fv.table.trim()));
-        sql.push_str(&format!("    WHERE ({})\n", fv.join_on.trim()));
-        sql.push_str(&format!("      AND ({time_guard})\n"));
+        sql.push_str(&format!("    WHERE (\n        {}\n    )\n", fv.join_on.trim()));
+        sql.push_str(&format!("      AND (\n        {time_guard}\n    )\n"));
         for w in &fv.where_clauses {
-            sql.push_str(&format!("      AND ({w})\n"));
+            sql.push_str(&format!("      AND (\n        {w}\n    )\n"));
         }
         sql.push_str(&format!(") AS fv_{} ON TRUE\n", fv.name));
     }
@@ -183,15 +183,15 @@ pub fn compile_postgres_sql(spec: &FeatureSpec, mode: CompileMode) -> CompiledSq
             quote_ident(&lbl.name)
         ));
         sql.push_str(&format!("    FROM {} AS l\n", lbl.table.trim()));
-        sql.push_str(&format!("    WHERE ({})\n", lbl.join_on.trim()));
+        sql.push_str(&format!("    WHERE (\n        {}\n    )\n", lbl.join_on.trim()));
         if let Some(hcol) = &lbl.horizon_col
             && !hcol.trim().is_empty()
         {
             let lh = qualify_col("l", hcol);
-            sql.push_str(&format!("      AND ({lh} > {sa}.__as_of)\n"));
+            sql.push_str(&format!("      AND (\n        {lh} > {sa}.__as_of\n    )\n"));
         }
         for w in &lbl.where_clauses {
-            sql.push_str(&format!("      AND ({w})\n"));
+            sql.push_str(&format!("      AND (\n        {w}\n    )\n"));
         }
         if !is_agg {
             if let Some(ob) = &lbl.order_by
