@@ -1,6 +1,6 @@
 [package]
 name = "feakeel"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.88"
 description = "Leak-free point-in-time ML feature store compiler & static temporal leakage linter for PostgreSQL LATERAL queries (DX + AX)."
@@ -9,6 +9,10 @@ repository = "https://github.com/robertguss/feakeel"
 homepage = "https://github.com/robertguss/feakeel"
 keywords = ["postgres", "feature-store", "ml", "sql", "cli"]
 categories = ["command-line-utilities", "database", "science"]
+
+[features]
+default = []
+vendored-tls = ["native-tls/vendored"]
 
 [dependencies]
 chrono = { version = "0.4", features = ["serde"] }

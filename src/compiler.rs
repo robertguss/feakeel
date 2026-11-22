@@ -41,7 +41,9 @@ pub fn compile_postgres_sql(spec: &FeatureSpec, mode: CompileMode) -> CompiledSq
         sanitize_comment(&spec.spec.name),
         mode
     ));
-    sql.push_str("-- Guaranteed point-in-time LATERAL bounds & DISTINCT ON bridge deduplication.\n\n");
+    sql.push_str(
+        "-- Guaranteed point-in-time LATERAL bounds & DISTINCT ON bridge deduplication.\n\n",
+    );
 
     // 1. Spine CTE
     sql.push_str("WITH spine AS (\n");
@@ -163,7 +165,10 @@ pub fn compile_postgres_sql(spec: &FeatureSpec, mode: CompileMode) -> CompiledSq
         sql.push_str("LEFT JOIN LATERAL (\n    SELECT\n");
         sql.push_str(&agg_list);
         sql.push_str(&format!("\n    FROM {} AS p\n", fv.table.trim()));
-        sql.push_str(&format!("    WHERE (\n        {}\n    )\n", fv.join_on.trim()));
+        sql.push_str(&format!(
+            "    WHERE (\n        {}\n    )\n",
+            fv.join_on.trim()
+        ));
         sql.push_str(&format!("      AND (\n        {time_guard}\n    )\n"));
         for w in &fv.where_clauses {
             sql.push_str(&format!("      AND (\n        {w}\n    )\n"));
@@ -183,12 +188,17 @@ pub fn compile_postgres_sql(spec: &FeatureSpec, mode: CompileMode) -> CompiledSq
             quote_ident(&lbl.name)
         ));
         sql.push_str(&format!("    FROM {} AS l\n", lbl.table.trim()));
-        sql.push_str(&format!("    WHERE (\n        {}\n    )\n", lbl.join_on.trim()));
+        sql.push_str(&format!(
+            "    WHERE (\n        {}\n    )\n",
+            lbl.join_on.trim()
+        ));
         if let Some(hcol) = &lbl.horizon_col
             && !hcol.trim().is_empty()
         {
             let lh = qualify_col("l", hcol);
-            sql.push_str(&format!("      AND (\n        {lh} > {sa}.__as_of\n    )\n"));
+            sql.push_str(&format!(
+                "      AND (\n        {lh} > {sa}.__as_of\n    )\n"
+            ));
         }
         for w in &lbl.where_clauses {
             sql.push_str(&format!("      AND (\n        {w}\n    )\n"));
@@ -215,7 +225,11 @@ pub fn compile_postgres_sql(spec: &FeatureSpec, mode: CompileMode) -> CompiledSq
 
     let mut hasher = Sha256::new();
     hasher.update(sql.as_bytes());
-    let sha256: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    let sha256: String = hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
 
     CompiledSql {
         sql,

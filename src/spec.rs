@@ -279,7 +279,15 @@ const WALL_CLOCK_FUNCS: &[&str] = &[
 const WINDOW_LEAK_FUNCS: &[&str] = &["lead", "lag", "first_value", "last_value", "nth_value"];
 
 const AGG_FUNCS: &[&str] = &[
-    "max", "min", "sum", "count", "avg", "bool_or", "bool_and", "array_agg", "string_agg",
+    "max",
+    "min",
+    "sum",
+    "count",
+    "avg",
+    "bool_or",
+    "bool_and",
+    "array_agg",
+    "string_agg",
 ];
 
 #[derive(Default)]
@@ -539,9 +547,7 @@ fn collect_factor_label_aliases(
                 let al = alias
                     .as_ref()
                     .map(|a| a.name.value.to_lowercase())
-                    .unwrap_or_else(|| {
-                        norm.rsplit('.').next().unwrap_or(&norm).to_string()
-                    });
+                    .unwrap_or_else(|| norm.rsplit('.').next().unwrap_or(&norm).to_string());
                 label_aliases.insert(al);
                 if g.immutable_keys.is_empty() {
                     out.label_table_violation = true;
@@ -872,8 +878,11 @@ pub fn validate_spec(spec: &FeatureSpec) -> ValidationReport {
                     code: "E_INVALID_IDENTIFIER".to_string(),
                     severity: FindingSeverity::Error,
                     scope: "spine.entity_key".to_string(),
-                    message: format!("entity_key `{k}` must be a plain column identifier (no casts/quotes/dots)"),
-                    fix_hint: "Use bare column names from the spine table, e.g. `student_id`.".to_string(),
+                    message: format!(
+                        "entity_key `{k}` must be a plain column identifier (no casts/quotes/dots)"
+                    ),
+                    fix_hint: "Use bare column names from the spine table, e.g. `student_id`."
+                        .to_string(),
                 });
             }
         }
@@ -947,7 +956,9 @@ pub fn validate_spec(spec: &FeatureSpec) -> ValidationReport {
                     "bridge `{}` has invalid name, table (`{}`), or join_right (`{}`)",
                     b.name, b.table, b.join_right
                 ),
-                fix_hint: "Use plain SQL identifiers for bridge name, table, and join_right column.".to_string(),
+                fix_hint:
+                    "Use plain SQL identifiers for bridge name, table, and join_right column."
+                        .to_string(),
             });
         }
         if b.dedupe_by.is_empty() || b.order_by.trim().is_empty() {
@@ -968,15 +979,16 @@ pub fn validate_spec(spec: &FeatureSpec) -> ValidationReport {
                         code: "E_INVALID_IDENTIFIER".to_string(),
                         severity: FindingSeverity::Error,
                         scope: scope.clone(),
-                        message: format!("bridge `{}` dedupe_by `{col}` must be a plain column identifier", b.name),
+                        message: format!(
+                            "bridge `{}` dedupe_by `{col}` must be a plain column identifier",
+                            b.name
+                        ),
                         fix_hint: "Use bare column names in `dedupe_by`.".to_string(),
                     });
                 }
             }
             // Enforce dedupe_by matches [join_right] so DISTINCT ON actually prevents join fan-out!
-            if b.dedupe_by.len() != 1
-                || !b.dedupe_by[0].eq_ignore_ascii_case(b.join_right.trim())
-            {
+            if b.dedupe_by.len() != 1 || !b.dedupe_by[0].eq_ignore_ascii_case(b.join_right.trim()) {
                 findings.push(LintFinding {
                     code: "E_FANOUT_DEDUPE_MISMATCH".to_string(),
                     severity: FindingSeverity::Error,
@@ -1025,8 +1037,11 @@ pub fn validate_spec(spec: &FeatureSpec) -> ValidationReport {
                                 code: "E_LEAK_SUSPICIOUS_SQL".to_string(),
                                 severity: FindingSeverity::Error,
                                 scope: format!("{scope}.order_by"),
-                                message: "bridge order_by uses non-deterministic wall-clock function".to_string(),
-                                fix_hint: "Order deterministically by table timestamp/ID columns.".to_string(),
+                                message:
+                                    "bridge order_by uses non-deterministic wall-clock function"
+                                        .to_string(),
+                                fix_hint: "Order deterministically by table timestamp/ID columns."
+                                    .to_string(),
                             });
                         }
                         if info.label_table_violation {
@@ -1035,7 +1050,8 @@ pub fn validate_spec(spec: &FeatureSpec) -> ValidationReport {
                                 severity: FindingSeverity::Error,
                                 scope: format!("{scope}.order_by"),
                                 message: "bridge order_by reads from label table".to_string(),
-                                fix_hint: "Remove label-table references from bridge order_by.".to_string(),
+                                fix_hint: "Remove label-table references from bridge order_by."
+                                    .to_string(),
                             });
                         }
                     }
@@ -1054,7 +1070,10 @@ pub fn validate_spec(spec: &FeatureSpec) -> ValidationReport {
                 code: "E_INVALID_IDENTIFIER".to_string(),
                 severity: FindingSeverity::Error,
                 scope: scope.clone(),
-                message: format!("invalid feature view name `{}` or table `{}`", fv.name, fv.table),
+                message: format!(
+                    "invalid feature view name `{}` or table `{}`",
+                    fv.name, fv.table
+                ),
                 fix_hint: "Use plain SQL identifiers for feature view name and table.".to_string(),
             });
         }
@@ -1177,7 +1196,9 @@ pub fn validate_spec(spec: &FeatureSpec) -> ValidationReport {
                 severity: FindingSeverity::Error,
                 scope: scope.clone(),
                 message: format!("feature view `{}` defines zero aggregations", fv.name),
-                fix_hint: "Add at least one `{ name = \"...\", expr = \"...\" }` entry in `aggregations`.".to_string(),
+                fix_hint:
+                    "Add at least one `{ name = \"...\", expr = \"...\" }` entry in `aggregations`."
+                        .to_string(),
             });
         }
 
@@ -1188,7 +1209,8 @@ pub fn validate_spec(spec: &FeatureSpec) -> ValidationReport {
                     severity: FindingSeverity::Error,
                     scope: format!("{scope}.{}", agg.name),
                     message: format!("invalid output feature name `{}`", agg.name),
-                    fix_hint: "Use a plain SQL column identifier (letters, digits, underscore).".to_string(),
+                    fix_hint: "Use a plain SQL column identifier (letters, digits, underscore)."
+                        .to_string(),
                 });
             }
             if !seen_feature_names.insert(agg.name.clone()) {
@@ -1197,7 +1219,8 @@ pub fn validate_spec(spec: &FeatureSpec) -> ValidationReport {
                     severity: FindingSeverity::Error,
                     scope: scope.clone(),
                     message: format!("duplicate output feature column `{}`", agg.name),
-                    fix_hint: "Give every compiled feature column a unique output name.".to_string(),
+                    fix_hint: "Give every compiled feature column a unique output name."
+                        .to_string(),
                 });
             }
             check_expr_and_audit(
@@ -1229,11 +1252,19 @@ pub fn validate_spec(spec: &FeatureSpec) -> ValidationReport {
                     severity: FindingSeverity::Error,
                     scope: "label.immutable_key_cols".to_string(),
                     message: format!("invalid immutable_key_cols identifier `{col}`"),
-                    fix_hint: "Use plain SQL column names (e.g. `id`, `academic_term_id`).".to_string(),
+                    fix_hint: "Use plain SQL column names (e.g. `id`, `academic_term_id`)."
+                        .to_string(),
                 });
             }
         }
-        check_expr_and_audit(&lbl.join_on, "label.join_on", false, true, None, &mut findings);
+        check_expr_and_audit(
+            &lbl.join_on,
+            "label.join_on",
+            false,
+            true,
+            None,
+            &mut findings,
+        );
         for wc in &lbl.where_clauses {
             check_expr_and_audit(wc, "label.where", false, true, None, &mut findings);
         }
@@ -1257,7 +1288,10 @@ pub fn validate_spec(spec: &FeatureSpec) -> ValidationReport {
         if let Some(lbl_info) =
             check_expr_and_audit(&lbl.expr, "label.expr", false, true, None, &mut findings)
         {
-            let has_order = lbl.order_by.as_deref().is_some_and(|s| !s.trim().is_empty());
+            let has_order = lbl
+                .order_by
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty());
             if !lbl_info.has_aggregate && !has_order {
                 findings.push(LintFinding {
                     code: "E_LABEL_NONDETERMINISTIC".to_string(),

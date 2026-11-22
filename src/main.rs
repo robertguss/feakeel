@@ -43,11 +43,16 @@ fn dispatch(cli: Cli) -> Result<u8, String> {
             println!("Wrote starter feature spec -> {}", out.display());
             Ok(0)
         }
-        Command::Validate { spec: spec_path, format } => {
+        Command::Validate {
+            spec: spec_path,
+            format,
+        } => {
             let sp = FeatureSpec::from_file(&spec_path)?;
             let report = validate_spec(&sp);
             match format.resolve() {
-                ResolvedFormat::Json => println!("{}", serde_json::to_string_pretty(&report).unwrap()),
+                ResolvedFormat::Json => {
+                    println!("{}", serde_json::to_string_pretty(&report).unwrap())
+                }
                 ResolvedFormat::Agent => println!("{}", serde_json::to_string(&report).unwrap()),
                 ResolvedFormat::Human => {
                     let badge = if report.passed {
@@ -87,7 +92,9 @@ fn dispatch(cli: Cli) -> Result<u8, String> {
             let val = validate_spec(&sp);
             if !val.passed {
                 match format.resolve() {
-                    ResolvedFormat::Json => println!("{}", serde_json::to_string_pretty(&val).unwrap()),
+                    ResolvedFormat::Json => {
+                        println!("{}", serde_json::to_string_pretty(&val).unwrap())
+                    }
                     ResolvedFormat::Agent => println!("{}", serde_json::to_string(&val).unwrap()),
                     ResolvedFormat::Human => {
                         eprintln!(
@@ -140,7 +147,9 @@ fn dispatch(cli: Cli) -> Result<u8, String> {
                 "sql": compiled.sql,
             });
             match format.resolve() {
-                ResolvedFormat::Json => println!("{}", serde_json::to_string_pretty(&payload).unwrap()),
+                ResolvedFormat::Json => {
+                    println!("{}", serde_json::to_string_pretty(&payload).unwrap())
+                }
                 ResolvedFormat::Agent => println!("{}", serde_json::to_string(&payload).unwrap()),
                 ResolvedFormat::Human => {
                     if out.is_none() {
@@ -205,7 +214,9 @@ fn dispatch(cli: Cli) -> Result<u8, String> {
                 "sql_sha256": compiled.sha256,
             });
             match format.resolve() {
-                ResolvedFormat::Json => println!("{}", serde_json::to_string_pretty(&payload).unwrap()),
+                ResolvedFormat::Json => {
+                    println!("{}", serde_json::to_string_pretty(&payload).unwrap())
+                }
                 ResolvedFormat::Agent => println!("{}", serde_json::to_string(&payload).unwrap()),
                 ResolvedFormat::Human => {
                     println!(

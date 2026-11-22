@@ -1,13 +1,13 @@
 [build-system]
-requires = ["maturin>=1.7,<2.0"]
+requires = ["maturin>=1.10,<2.0"]
 build-backend = "maturin"
 
 [project]
 name = "feakeel"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Leak-free point-in-time ML feature store compiler & static temporal leakage linter for PostgreSQL LATERAL queries."
 readme = "README.md"
-requires-python = ">=3.8"
+requires-python = ">=3.9"
 license = { text = "MIT OR Apache-2.0" }
 authors = [{ name = "Robert Guss" }]
 keywords = ["postgres", "feature-store", "ml", "sql", "cli", "keel"]
@@ -29,4 +29,6 @@ Issues = "https://github.com/robertguss/feakeel/issues"
 
 [tool.maturin]
 bindings = "bin"
+features = ["vendored-tls"]
+compatibility = "pypi"
 strip = true

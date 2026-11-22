@@ -214,7 +214,8 @@ pub fn materialize_readonly(
             // Validate & re-emit preserving exact SELECT column order
             let val: serde_json::Value =
                 serde_json::from_str(&json_txt).map_err(|e| format!("JSON decode error: {e}"))?;
-            let line = serde_json::to_string(&val).map_err(|e| format!("JSON encode error: {e}"))?;
+            let line =
+                serde_json::to_string(&val).map_err(|e| format!("JSON encode error: {e}"))?;
             writeln!(bw, "{line}")
                 .map_err(|e| format!("failed writing {}: {e}", out_path.display()))?;
         }

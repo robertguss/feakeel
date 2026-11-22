@@ -43,7 +43,9 @@ fn init_validate_and_compile_train_and_live_sql() {
     let sql = fs::read_to_string(&train_sql).unwrap();
     assert!(sql.contains("SELECT DISTINCT ON (\"sis_user_id\")"));
     assert!(sql.contains("LEFT JOIN LATERAL"));
-    assert!(sql.contains("p.\"term_end_date\" < s.term_start_date AND p.\"term_end_date\" < s.__as_of"));
+    assert!(
+        sql.contains("p.\"term_end_date\" < s.term_start_date AND p.\"term_end_date\" < s.__as_of")
+    );
     assert!(sql.contains("lbl.\"had_dfw\""));
     assert!(sql.contains("l.\"outcome_recorded_at\" > s.__as_of"));
 
@@ -287,18 +289,36 @@ expr = "CASE WHEN (SELECT COUNT(*) FROM populi.other o WHERE o.id = l.id) > 0 TH
         .iter()
         .map(|f| f["code"].as_str().unwrap())
         .collect();
-    assert!(codes.contains(&"E_LABEL_NONDETERMINISTIC"), "findings: {findings:?}");
-    assert!(scopes.contains(&"feature_views.sneaky_views.lead_in_subq"), "findings: {findings:?}");
-    assert!(scopes.contains(&"feature_views.sneaky_views.nested_join_lbl"), "findings: {findings:?}");
-    assert!(scopes.contains(&"feature_views.sneaky_views.strict_prior_subq_lbl"), "findings: {findings:?}");
-    assert!(findings.len() >= 6, "expected >=6 findings, got: {findings:?}");
+    assert!(
+        codes.contains(&"E_LABEL_NONDETERMINISTIC"),
+        "findings: {findings:?}"
+    );
+    assert!(
+        scopes.contains(&"feature_views.sneaky_views.lead_in_subq"),
+        "findings: {findings:?}"
+    );
+    assert!(
+        scopes.contains(&"feature_views.sneaky_views.nested_join_lbl"),
+        "findings: {findings:?}"
+    );
+    assert!(
+        scopes.contains(&"feature_views.sneaky_views.strict_prior_subq_lbl"),
+        "findings: {findings:?}"
+    );
+    assert!(
+        findings.len() >= 6,
+        "expected >=6 findings, got: {findings:?}"
+    );
 }
 
 #[test]
 fn help_hides_database_url_env_value() {
     let out = Command::cargo_bin("feakeel")
         .unwrap()
-        .env("DATABASE_URL", "postgres://secret_user:SUPER_SECRET_PASS@db.internal/prod")
+        .env(
+            "DATABASE_URL",
+            "postgres://secret_user:SUPER_SECRET_PASS@db.internal/prod",
+        )
         .args(["run", "--help"])
         .assert()
         .success()
@@ -314,7 +334,13 @@ fn skill_prints_and_installs() {
     let dir = tempdir().unwrap();
     Command::cargo_bin("feakeel")
         .unwrap()
-        .args(["skill", "--install", dir.path().to_str().unwrap(), "--format", "human"])
+        .args([
+            "skill",
+            "--install",
+            dir.path().to_str().unwrap(),
+            "--format",
+            "human",
+        ])
         .assert()
         .success();
     assert!(dir.path().join("feakeel/SKILL.md").exists());
