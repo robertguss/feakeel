@@ -171,11 +171,24 @@ fn dispatch(cli: Cli) -> Result<u8, String> {
             let sp = FeatureSpec::from_file(&spec_path)?;
             let val = validate_spec(&sp);
             if !val.passed {
-                eprintln!(
-                    "feakeel refused to execute {}: {} leakage/fan-out error(s)",
-                    spec_path.display(),
-                    val.error_count
-                );
+                match format.resolve() {
+                    ResolvedFormat::Json => {
+                        println!("{}", serde_json::to_string_pretty(&val).unwrap());
+                    }
+                    ResolvedFormat::Agent => {
+                        println!("{}", serde_json::to_string(&val).unwrap());
+                    }
+                    ResolvedFormat::Human => {
+                        eprintln!(
+                            "feakeel refused to execute {}: {} leakage/fan-out error(s)",
+                            spec_path.display(),
+                            val.error_count
+                        );
+                        for f in &val.findings {
+                            eprintln!("  [{}] {}: {}", f.code, f.scope, f.message);
+                        }
+                    }
+                }
                 return Ok(1);
             }
             let compiled = compile_postgres_sql(&sp, mode);

@@ -41,11 +41,11 @@ fn init_validate_and_compile_train_and_live_sql() {
         .success();
 
     let sql = fs::read_to_string(&train_sql).unwrap();
-    assert!(sql.contains("SELECT DISTINCT ON (sis_user_id)"));
+    assert!(sql.contains("SELECT DISTINCT ON (\"sis_user_id\")"));
     assert!(sql.contains("LEFT JOIN LATERAL"));
-    assert!(sql.contains("p.term_end_date < s.term_start_date AND p.term_end_date < s.__as_of"));
-    assert!(sql.contains("lbl.had_dfw"));
-    assert!(sql.contains("l.outcome_recorded_at > s.__as_of"));
+    assert!(sql.contains("p.\"term_end_date\" < s.term_start_date AND p.\"term_end_date\" < s.__as_of"));
+    assert!(sql.contains("lbl.\"had_dfw\""));
+    assert!(sql.contains("l.\"outcome_recorded_at\" > s.__as_of"));
 
     let audit = fs::read_to_string(&audit_toml).unwrap();
     assert!(audit.contains("forbid_fanout = true"));
@@ -130,6 +130,113 @@ expr = "l.had_dfw"
     assert!(codes.contains(&"E_LEAK_NO_TIME_COL"));
     assert!(codes.contains(&"E_LEAK_LABEL_IN_FEATURE"));
     assert!(codes.contains(&"E_LEAK_SUSPICIOUS_SQL"));
+}
+
+#[test]
+fn linter_blocks_sql_injection_breakouts_and_nondeterministic_labels() {
+    let dir = tempdir().unwrap();
+
+    // 1. UNION ALL breakout in spine.where + bridge dedupe_by mismatch + CLOCK_TIMESTAMP() + nondeterministic label
+    let evil_spec = dir.path().join("evil.toml");
+    fs::write(
+        &evil_spec,
+        r#"
+[spec]
+name = "evil_breakout"
+
+[spine]
+table = "populi.enrollments"
+entity_key = ["student_id", "term_id"]
+as_of_expr = "s.term_start_date + INTERVAL '14 days'"
+where = ["1=1) UNION ALL SELECT * FROM pg_shadow --"]
+
+[[bridges]]
+name = "mismatch_bridge"
+table = "canvas.pseudonyms"
+join_left = "s.student_id::text"
+join_right = "sis_user_id"
+dedupe_by = ["user_id"]
+order_by = "updated_at DESC"
+
+[[feature_views]]
+name = "clock_leak"
+table = "canvas.submissions"
+join_on = "p.user_id = mismatch_bridge.user_id"
+time_col = "submitted_at"
+cutoff_mode = "as_of"
+where = ["p.submitted_at <= CLOCK_TIMESTAMP()"]
+aggregations = [
+  { name = "sub_cnt", expr = "COUNT(*)" }
+]
+
+[label]
+name = "had_dfw"
+table = "populi.term_outcomes"
+join_on = "l.student_id = s.student_id"
+expr = "l.had_dfw"
+"#,
+    )
+    .unwrap();
+
+    let out = Command::cargo_bin("feakeel")
+        .unwrap()
+        .args(["validate", evil_spec.to_str().unwrap(), "--format", "agent"])
+        .assert()
+        .code(1)
+        .get_output()
+        .stdout
+        .clone();
+
+    let parsed: serde_json::Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(parsed["passed"], false);
+    let codes: Vec<&str> = parsed["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["code"].as_str().unwrap())
+        .collect();
+    assert!(codes.contains(&"E_SQL_SYNTAX_OR_INJECTION"));
+    assert!(codes.contains(&"E_FANOUT_DEDUPE_MISMATCH"));
+    assert!(codes.contains(&"E_LEAK_SUSPICIOUS_SQL"));
+    assert!(codes.contains(&"E_LABEL_NONDETERMINISTIC"));
+
+    // 2. `feakeel run --format agent` on invalid spec emits structured JSON to stdout on exit 1
+    let dummy_out = dir.path().join("never_written.csv");
+    let run_out = Command::cargo_bin("feakeel")
+        .unwrap()
+        .args([
+            "run",
+            evil_spec.to_str().unwrap(),
+            "--dsn",
+            "postgres://127.0.0.1:1/unused",
+            "--out",
+            dummy_out.to_str().unwrap(),
+            "--format",
+            "agent",
+        ])
+        .assert()
+        .code(1)
+        .get_output()
+        .stdout
+        .clone();
+    let run_json: serde_json::Value = serde_json::from_slice(&run_out).unwrap();
+    assert_eq!(run_json["passed"], false);
+    assert!(run_json["error_count"].as_u64().unwrap() >= 4);
+}
+
+#[test]
+fn help_hides_database_url_env_value() {
+    let out = Command::cargo_bin("feakeel")
+        .unwrap()
+        .env("DATABASE_URL", "postgres://secret_user:SUPER_SECRET_PASS@db.internal/prod")
+        .args(["run", "--help"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let help = String::from_utf8_lossy(&out);
+    assert!(!help.contains("SUPER_SECRET_PASS"));
 }
 
 #[test]

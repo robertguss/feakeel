@@ -93,7 +93,7 @@ pub enum Command {
         /// Declarative feature specification (.toml)
         spec: PathBuf,
         /// PostgreSQL connection string (or DATABASE_URL env var)
-        #[arg(long, env = "DATABASE_URL")]
+        #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
         dsn: String,
         /// Compilation target: train or live
         #[arg(long, value_enum, default_value_t = CompileMode::Train)]
