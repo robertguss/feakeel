@@ -1,0 +1,30 @@
+[package]
+name = "feakeel"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "Leak-free point-in-time ML feature store compiler & static temporal leakage linter for PostgreSQL LATERAL queries (DX + AX)."
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/robertguss/feakeel"
+homepage = "https://github.com/robertguss/feakeel"
+keywords = ["postgres", "feature-store", "ml", "sql", "cli"]
+categories = ["command-line-utilities", "database", "science"]
+
+[dependencies]
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4.6", features = ["derive", "env"] }
+csv = "1.4"
+indexmap = { version = "2.14", features = ["serde"] }
+native-tls = "0.2"
+owo-colors = { version = "4.4", features = ["supports-colors"] }
+postgres = { version = "0.19", features = ["with-chrono-0_4", "with-serde_json-1"] }
+postgres-native-tls = "0.5"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+toml = "1.2"
+
+[dev-dependencies]
+assert_cmd = "2.2"
+predicates = "3.1"
+tempfile = "3.27"
