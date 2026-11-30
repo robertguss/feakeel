@@ -1,3 +1,8 @@
+> **Archived — Consolidated into `robertguss/keel-stack`**
+>
+> `feakeel` now lives in the unified [`keel-stack`](https://github.com/robertguss/keel-stack/tree/main/crates/feakeel) monorepo as **`keel fea`**.
+> Install the single `keel` binary from [keel.robertguss.com](https://keel.robertguss.com/) — and run `keel shims install` if you want to keep invoking `feakeel` directly via multi-call symlink.
+
 # `feakeel`
 
 **Part of the [Keel Data Stack](https://github.com/robertguss/keel-stack) (Tool #18).**
